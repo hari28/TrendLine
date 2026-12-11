@@ -63,6 +63,7 @@ import oliver_ma_cross_backtest
 import cpr_rsi_scalp_backtest
 import paper_trading
 import call_log
+import mf_view
 
 st.set_page_config(page_title="TrendLine", layout="wide")
 
@@ -463,10 +464,14 @@ with st.sidebar:
     searched_symbol = st.selectbox("Symbol", [""] + all_symbols_sorted, index=0, key="global_search_symbol")
 
 (tab_screener, tab_stock_chart, tab_ott, tab_fab4, tab_volume_profile, tab_cpr, tab_structure, tab_backtest,
- tab_calls) = st.tabs(
+ tab_calls, tab_mf) = st.tabs(
     ["Screener", "🔍 Stock Chart", "📈 Optimised Trend Trader", "🍀 Fab4", "Volume Profile", "🎯 Narrow CPR",
-     "📐 Market Structure", "🧪 Backtest", "📞 Call Performance"]
+     "📐 Market Structure", "🧪 Backtest", "📞 Call Performance", "🏦 Mutual Funds"]
 )
+
+# Rendered first so it appears immediately, instead of after every other tab's script has run.
+with tab_mf:
+    mf_view.render_mutual_funds()
 
 with tab_screener:
     if scan_mode == "Above 200 MA":

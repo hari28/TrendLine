@@ -100,6 +100,7 @@ def _walk_to_exit(symbol: str, call_date, target_price: float, sl_price: float):
             frame = frame.set_index(pd.to_datetime(frame.index, errors="raise"))
         except (ValueError, TypeError):
             return None, None, None  # cached index is corrupt for this symbol -- treat as still open
+    frame = frame[frame.index.notna()]  # drop NaT rows from a partly corrupt cache
     future = frame[frame.index.date > call_date]
     for ts, row in future.iterrows():
         if row["Low"] <= sl_price:
@@ -127,6 +128,11 @@ def with_target_sl_exit(df: pd.DataFrame, target_pct: float = TARGET_PCT,
 
     sold_prices, exit_dates, exit_reasons = [], [], []
     for r in out.itertuples(index=False):
+        if pd.isna(r.date):  # call logged without a valid date -- can't walk forward, treat as open
+            sold_prices.append(None)
+            exit_dates.append(None)
+            exit_reasons.append(None)
+            continue
         sold, exit_date, reason = _walk_to_exit(r.symbol, r.date.date(), r.target_price, r.sl_price)
         sold_prices.append(sold)
         exit_dates.append(exit_date)
