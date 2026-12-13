@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 
 import mf
+import mf_explorer as mfx
 
 PERIODS = {"3Y": 3, "5Y": 5, "10Y": 10, "Max": None}
 
@@ -39,8 +40,15 @@ def _pick_fund(slot: int, default_q: str):
             growth_rec = None
         else:
             cmap = {c["schemeName"]: c for c in cands}
-            gsel = st.selectbox("Paired Growth plan (used to estimate payouts)", list(cmap), key=f"mf_g{slot}")
-            growth_rec = cmap[gsel]
+            best = mf.guess_growth_pair(sel_name, cands) or cands[0]
+            growth_rec = best
+            st.caption(f"Payouts estimated against: {best['schemeName']}")
+            if len(cands) > 1:
+                with st.expander("Wrong Growth plan? Change it"):
+                    names = list(cmap)
+                    gsel = st.selectbox("Paired Growth plan", names, index=names.index(best["schemeName"]),
+                                        key=f"mf_g{slot}_{sel['schemeCode']}")
+                    growth_rec = cmap[gsel]
     try:
         meta, g = mf.get_nav(growth_rec["schemeCode"]) if growth_rec else ({}, pd.Series(dtype=float))
         i = mf.get_nav(idcw_rec["schemeCode"])[1] if idcw_rec else None
@@ -50,8 +58,8 @@ def _pick_fund(slot: int, default_q: str):
     return sel_name[:60], g, i
 
 
-def render_mutual_funds():
-    st.title("🏦 Mutual Fund Comparison")
+def _render_compare():
+    st.subheader("⚖️ Compare two funds")
     st.caption("NAV data: mfapi.in (AMFI). IDCW payouts are estimated from the NAV gap between the IDCW and Growth "
                "plans of the same fund. Past returns and yields don't guarantee future ones. Not investment advice.")
     c0, c1, c2 = st.columns([2, 1, 1])
@@ -103,3 +111,78 @@ def render_mutual_funds():
     st.plotly_chart(mf.fig_trailing_yield(monthly), use_container_width=True)
     st.caption("A payout lowers the NAV by the same amount, so it is not extra return — compare funds on the total "
                "return above, and treat yield as the cash you receive.")
+
+
+MAX_RETURN_FUNDS = 200
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Loading all schemes from AMFI...")
+def _universe():
+    return mfx.load_universe()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _returns(codes: tuple):
+    return mfx.load_returns(codes)
+
+
+def _render_explorer():
+    st.subheader("🔎 Fund explorer")
+    st.caption("Every AMFI scheme with its category. Pick filters, then load returns to rank the funds. "
+               "Returns: 1M/3M/6M absolute, 1Y+ annualised. Not investment advice.")
+    try:
+        uni = _universe()
+    except Exception as e:
+        st.error(f"Could not load the scheme list from AMFI: {e}")
+        return
+    if uni.empty:
+        st.warning("AMFI returned no schemes.")
+        return
+
+    c = st.columns([1, 1.4, 1, 1])
+    group = c[0].selectbox("Type", ["All"] + sorted(uni["group"].unique()), index=0, key="mfx_group")
+    pool = uni if group == "All" else uni[uni["group"] == group]
+    category = c[1].selectbox("Category", ["All"] + sorted(pool["category"].unique()), key="mfx_cat")
+    plan = c[2].radio("Plan", ["Direct", "Regular", "Both"], horizontal=True, key="mfx_plan")
+    option = c[3].radio("Option", ["Growth", "IDCW", "All"], horizontal=True, key="mfx_opt")
+    c2 = st.columns([2, 1])
+    amcs = c2[0].multiselect("Fund house", sorted(pool["amc"].unique()), key="mfx_amc")
+    query = c2[1].text_input("Name contains", key="mfx_q", placeholder="e.g. flexi cap")
+
+    f = mfx.filter_universe(uni, group, category, amcs, plan, option, query)
+    st.caption(f"{len(f):,} schemes match. NAV as of the latest AMFI file.")
+    if f.empty:
+        return
+    base = f[["code", "name", "amc", "category", "plan", "option", "nav", "date"]].rename(
+        columns={"name": "Scheme", "amc": "Fund house", "category": "Category", "plan": "Plan", "option": "Option",
+                 "nav": "NAV", "date": "NAV date"})
+
+    key = ("mfx_ret", tuple(sorted(f["code"])))
+    if len(f) > MAX_RETURN_FUNDS:
+        st.info(f"Narrow the filters to {MAX_RETURN_FUNDS} schemes or fewer (pick a category or fund house) to load returns.")
+    elif st.button(f"Load returns for {len(f)} schemes", type="primary", key="mfx_load"):
+        with st.spinner("Downloading NAV histories (first time can take a minute)..."):
+            st.session_state["mfx_ret"] = (key, _returns(tuple(sorted(f["code"]))))
+    saved = st.session_state.get("mfx_ret")
+    if saved and saved[0] == key:
+        t = base.merge(saved[1], left_on="code", right_index=True, how="left")
+        sort_col = st.selectbox("Rank by", mfx.RET_COLS, index=3, key="mfx_sort")
+        t = t.sort_values(sort_col, ascending=False, na_position="last")
+        t["Rank in category (%ile)"] = mfx.rank_in_category(t, sort_col, "Category")
+        n = st.slider("Show top", 5, min(len(t), 100), min(len(t), 25), key="mfx_top")
+        st.dataframe(t.head(n).drop(columns=["code"]), use_container_width=True, hide_index=True)
+        st.download_button("Download CSV", t.drop(columns=["code"]).to_csv(index=False), "mf_screener.csv",
+                           key="mfx_dl")
+    else:
+        st.dataframe(base.drop(columns=["code"]).head(500), use_container_width=True, hide_index=True)
+        if len(f) > 500:
+            st.caption("Showing the first 500; narrow the filters to see the rest.")
+
+
+def render_mutual_funds():
+    st.title("🏦 Mutual Funds")
+    t_explore, t_compare = st.tabs(["🔎 Explorer", "⚖️ Compare funds"])
+    with t_explore:
+        _render_explorer()
+    with t_compare:
+        _render_compare()
